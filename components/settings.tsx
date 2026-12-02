@@ -70,7 +70,7 @@ function MemberRow({member}:{member:Member}){
  </div>;
 }
 function Team(){
- const {workspace,members,role,db,toast}=useWorkspace();
+ const {workspace,members,role,db,toast,refresh}=useWorkspace();
  const [busy,setBusy]=useState(false),[invites,setInvites]=useState<Invitation[]>([]);
  useEffect(()=>{
   let live=true;
@@ -82,13 +82,14 @@ function Team(){
   {role==="admin"&&<form className="surface stack settings-form" onSubmit={async event=>{
    event.preventDefault();const form=event.currentTarget;const data=new FormData(form);setBusy(true);
    try{
-    const result=await fetch("/api/invite",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({workspace:workspace.id,email:data.get("email"),role:data.get("role")})});
-    const response=await result.json();toast(response.message,!result.ok);if(result.ok)form.reset();
+    const existingAccount=(event.nativeEvent as SubmitEvent).submitter?.getAttribute("value")==="existing";
+    const result=await fetch("/api/invite",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({workspace:workspace.id,email:data.get("email"),role:data.get("role"),existingAccount})});
+    const response=await result.json();toast(response.message,!result.ok);if(result.ok){form.reset();if(existingAccount)await refresh();}
    }catch(error){toast(errorText(error),true);}
    finally{setBusy(false);}
   }}>
-   <h2>Invite a teammate</h2><label>Email<input type="email" name="email" required/></label><label>Role<select name="role"><option value="member">Member</option><option value="admin">Admin</option></select></label>
-   <button className="primary" disabled={busy}>{busy?"Sending…":"Send invitation"}</button>
+   <h2>Add a teammate</h2><p className="muted">Send an invitation to a new teammate or grant access to a confirmed Supabase account.</p><label>Email<input type="email" name="email" required/></label><label>Role<select name="role"><option value="member">Member</option><option value="admin">Admin</option></select></label>
+   <div className="row wrap"><button className="primary" disabled={busy}>{busy?"Working…":"Send invitation"}</button><button value="existing" disabled={busy}>Grant existing account access</button></div>
    {invites.length>0&&<div><h3>Pending invitations</h3>{invites.map(item=><p key={item.id}>{item.email} <span className="muted">· {item.role}</span></p>)}</div>}
   </form>}
  </div>;
