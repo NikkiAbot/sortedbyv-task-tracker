@@ -119,7 +119,7 @@ export function WorkspaceShell({initial,user,role,email,children}:{initial:Works
   return()=>document.removeEventListener("keydown",escape);
  },[drawer]);
  const unread=notices.filter(notice=>!notice.read).length;
- const logo=safeUrl(workspace.logo_url);
+ const logo=safeUrl(workspace.logo_url)??"/favicon.ico";
  const activeView=views.find(([key])=>taskPath(key)===path)?.[0];
  const screen=views.find(([key])=>key===activeView)?.[1]??(path.startsWith("/settings")?"Settings":path==="/guidelines"?"Working Guidelines":"Task details");
  async function logout(){
@@ -133,7 +133,7 @@ export function WorkspaceShell({initial,user,role,email,children}:{initial:Works
    {drawer&&<button className="sidebar-scrim" aria-label="Close navigation" onClick={()=>setDrawer(false)}/>}
    <aside className={drawer?"sidebar drawer-open":"sidebar"}>
     <div className="sidebar-head">
-     <Link ref={drawerStart} href="/tasks/my-tasks" className="brand" onClick={()=>setDrawer(false)} aria-label="SortedbyV home"><span className="brand-icon">{logo?<span className="avatar-image" style={{backgroundImage:'url('+JSON.stringify(logo)+')'}}/>:<LayoutList size={19}/>}</span><span className="sidebar-label">{workspace.name}<small>TEAM TASK TRACKER</small></span></Link>
+     <Link ref={drawerStart} href="/tasks/my-tasks" className="brand" onClick={()=>setDrawer(false)} aria-label="SortedbyV home"><span className="brand-icon"><span aria-hidden="true" className="avatar-image" style={{backgroundImage:'url('+JSON.stringify(logo)+')'}}/></span><span className="sidebar-label">{workspace.name}<small>TEAM TASK TRACKER</small></span></Link>
      <button className="icon-button collapse-control" aria-label={collapsed?"Expand sidebar":"Collapse sidebar"} onClick={()=>setCollapsed(!collapsed)}><PanelLeftClose size={17}/></button>
     </div>
     <div className="side-content">
