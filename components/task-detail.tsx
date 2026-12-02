@@ -3,8 +3,8 @@ import {useCallback,useEffect,useRef,useState} from "react";
 import {useForm} from "react-hook-form";
 import {zodResolver} from "@hookform/resolvers/zod";
 import Markdown from "react-markdown";
-import {ArrowDown,ArrowLeft,ArrowUp,Check,ExternalLink,File,Maximize2,Minimize2,Paperclip,Plus,Trash2} from "lucide-react";
-import {canEdit,canMove,type Activity,type Attachment,type Checklist,type Comment,type Status,type Task} from "@/lib/model";
+import {ArrowDown,ArrowLeft,ArrowUp,Check,ExternalLink,File,Maximize2,Minimize2,Plus,Trash2} from "lucide-react";
+import {canEdit,canMove,memberStatuses,type Activity,type Attachment,type Checklist,type Comment,type Status,type Task} from "@/lib/model";
 import {Avatar,errorText,safeUrl,useWorkspace} from "./workspace";
 import {detailSchema,formDefaults,TaskFieldsForm,toTaskPatch,type DetailInput} from "./task-editor";
 import {Sheet} from "./ui/sheet";
@@ -16,12 +16,6 @@ const fields=[
  ["blockers","Questions and blockers","Document missing information or access issues."],
  ["final_deliverable","Final deliverable","Add notes for the reviewer."],
 ] as const;
-const mimeTypes:Record<string,string>={
- png:"image/png",jpg:"image/jpeg",jpeg:"image/jpeg",webp:"image/webp",gif:"image/gif",pdf:"application/pdf",doc:"application/msword",
- docx:"application/vnd.openxmlformats-officedocument.wordprocessingml.document",xls:"application/vnd.ms-excel",
- xlsx:"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",csv:"text/csv",ppt:"application/vnd.ms-powerpoint",
- pptx:"application/vnd.openxmlformats-officedocument.presentationml.presentation",zip:"application/zip"
-};
 function Content({body}:{body:string}){return <div className="markdown"><Markdown>{body}</Markdown></div>;}
 function useTaskDetails(id:string){
  const {db,toast}=useWorkspace();
@@ -58,17 +52,16 @@ export function TaskDetail({task,onClose,direct}:{task:Task;onClose:()=>void;dir
  const detail=useTaskDetails(task.id);
  const [wide,setWide]=useState(direct),[tab,setTab]=useState<"details"|"feedback"|"activity">("details");
  const [busy,setBusy]=useState(false),[newItem,setNewItem]=useState(""),[comment,setComment]=useState(""),[revision,setRevision]=useState(false);
- const [editing,setEditing]=useState<string|null>(null),[commentFile,setCommentFile]=useState<File|null>(null),[mentions,setMentions]=useState<string[]>([]);
+ const [editing,setEditing]=useState<string|null>(null),[mentions,setMentions]=useState<string[]>([]);
  const [preview,setPreview]=useState<string|null>(null);
- const [uploading,setUploading]=useState(false);
- const selectedFile=useRef<HTMLInputElement>(null);
  const {register,handleSubmit,reset,formState:{errors,isDirty,isSubmitting}}=useForm({resolver:zodResolver(detailSchema),defaultValues:formDefaults(task)});
  const version=useRef(task.updated_at);
- const writable=canEdit(task,profile.id,role);
- const pending=busy||isSubmitting||uploading;
+ const writable=role==="admin";
+ const canTrack=canEdit(task,profile.id,role);
+ const pending=busy||isSubmitting;
  const person=(id:string|null)=>members.find(member=>member.user_id===id)?.profiles;
  useEffect(()=>{if(!isDirty){version.current=task.updated_at;reset(formDefaults(task));}},[task,isDirty,reset]);
- const dirty=isDirty||!!comment.trim()||!!newItem.trim()||!!commentFile;
+ const dirty=isDirty||!!comment.trim()||!!newItem.trim();
  useEffect(()=>{
   const warn=(event:BeforeUnloadEvent)=>{if(dirty)event.preventDefault();};
   window.addEventListener("beforeunload",warn);return()=>window.removeEventListener("beforeunload",warn);
@@ -84,22 +77,10 @@ export function TaskDetail({task,onClose,direct}:{task:Task;onClose:()=>void;dir
   const status=target??values.status;
   if(status!==task.status&&!canMove(task,status,profile.id,role)){toast("This status change requires reviewer approval.",true);return;}
   if(version.current!==task.updated_at){toast("This task was updated by someone else. Close and reopen it to load the newest version before saving.",true);return;}
-  const patch=toTaskPatch({...values,status,assigned_to:role==="admin"?values.assigned_to:task.assigned_to??"",approval_required:role==="admin"?values.approval_required:task.approval_required});
-  if(await run(db.from("tasks").update({...patch,output_link:values.output_link||null}).eq("id",task.id).eq("updated_at",version.current).select("id").single(),"Task saved"))reset({...values,status});
- }
- async function upload(file:File,commentId?:string) {
-  const type=mimeTypes[file.name.split(".").pop()?.toLowerCase()??""];
-  if(!type||file.size<1||file.size>20*1024*1024){toast("Choose a supported product file, image, document, or ZIP up to 20 MB.",true);return false;}
-  setUploading(true);
-  try {
-   const path=task.id+"/"+profile.id+"/"+crypto.randomUUID();
-   const stored=await db.storage.from("task-files").upload(path,file,{contentType:type});
-   if(stored.error)throw stored.error;
-   const indexed=await db.from("task_attachments").insert({task_id:task.id,comment_id:commentId??null,path,name:file.name,mime:type,bytes:file.size});
-   if(indexed.error){await db.storage.from("task-files").remove([path]);throw indexed.error;}
-   await detail.refresh();toast("Attachment uploaded");return true;
-  }catch(error){toast(errorText(error),true);return false;}
-  finally{setUploading(false);}
+  if(!canTrack)return;
+  const output_link=values.output_link||null;
+  const patch=writable?{...toTaskPatch({...values,status}),output_link}:{status,output_link};
+  if(await run(db.from("tasks").update(patch).eq("id",task.id).eq("updated_at",version.current).select("id").single(),"Task saved"))reset({...values,status});
  }
  async function download(file:Attachment,inline=false) {
   const result=await db.storage.from("task-files").createSignedUrl(file.path,60,inline?undefined:{download:file.name});
@@ -126,10 +107,8 @@ export function TaskDetail({task,onClose,direct}:{task:Task;onClose:()=>void;dir
     ?await db.from("task_comments").update({body,mentions}).eq("id",editing).select("id").single()
     :await db.from("task_comments").insert({task_id:task.id,body,mentions}).select("id").single();
    if(result.error)throw result.error;
-   const uploaded=commentFile?await upload(commentFile,result.data.id):true;
-   setComment(uploaded?"":body);setMentions(uploaded?[]:mentions);setEditing(uploaded?null:result.data.id);
-   if(uploaded)setCommentFile(null);
-   await detail.refresh();if(uploaded)toast("Comment saved");
+   setComment("");setMentions([]);setEditing(null);
+   await detail.refresh();toast("Comment saved");
   }catch(error){toast(errorText(error),true);}
   finally{setBusy(false);}
  }
@@ -143,15 +122,16 @@ export function TaskDetail({task,onClose,direct}:{task:Task;onClose:()=>void;dir
   <div className="sheet-body">
   {tab==="details"&&<>
    <form className="stack" onSubmit={event=>void handleSubmit(values=>save(values))(event)}>
-    <TaskFieldsForm register={register} nameError={errors.name?.message} task={task} readOnly={!writable}/>
+    <TaskFieldsForm register={register} nameError={errors.name?.message} task={task} readOnly={!writable} hideStatus={canTrack&&!writable}/>
+    {canTrack&&!writable&&<label>Status<select {...register("status")}>{!memberStatuses.some(status=>status===task.status)&&<option value={task.status} disabled>{task.status}</option>}{memberStatuses.map(status=><option key={status}>{status}</option>)}</select></label>}
     {fields.map(([key,label,placeholder])=><section className="detail-section" key={key}><label>{label}{writable?<textarea rows={key==="instructions"?4:2} placeholder={placeholder} {...register(key)}/>:null}</label>
      {task[key]&&<details open={!writable}><summary>{writable?"Preview formatting":"View "+label.toLowerCase()}</summary><Content body={task[key]}/></details>}</section>)}
     {writable&&<p className="muted markdown-hint">Use Markdown for links, lists, and basic formatting.</p>}
-    <label>Output link{writable?<input type="url" placeholder="https://…" {...register("output_link")}/>:null}{errors.output_link&&<small className="error">{errors.output_link.message}</small>}</label>
-    {safeUrl(task.output_link)&&<a className="text-link row" href={safeUrl(task.output_link)!} target="_blank" rel="noreferrer">Open deliverable <ExternalLink size={15}/></a>}
-    {writable&&<div className="row wrap">
+    <label>Finished project link{canTrack?<input type="url" placeholder="https://example.com/finished-project" {...register("output_link")}/>:null}{errors.output_link&&<small className="error">{errors.output_link.message}</small>}</label>
+    {safeUrl(task.output_link)&&<a className="text-link row" href={safeUrl(task.output_link)!} target="_blank" rel="noreferrer">Open finished project <ExternalLink size={15}/></a>}
+    {canTrack&&<div className="row wrap">
      <button className="primary" disabled={pending||!isDirty}>{pending?"Saving…":isDirty?"Save changes":"Saved"}</button>
-     {task.status!=="For Review"&&task.status!=="Completed"&&<button type="button" disabled={pending} onClick={event=>void handleSubmit(values=>save(values,values.approval_required?"For Review":"Completed"))(event)}>{task.approval_required?"Submit for review":"Complete task"}</button>}
+     {task.status!=="For Review"&&task.status!=="Completed"&&<button type="button" disabled={pending} onClick={event=>void handleSubmit(values=>save(values,!writable||values.approval_required?"For Review":"Completed"))(event)}>{!writable||task.approval_required?"Submit for review":"Complete task"}</button>}
      {task.status==="For Review"&&role==="admin"&&<><button type="button" disabled={pending} onClick={event=>void handleSubmit(values=>save(values,"Completed"))(event)}><Check size={15}/> Approve task</button><button type="button" disabled={pending} onClick={()=>{setTab("feedback");setRevision(true);setEditing(null);}}>Request revision</button></>}
      {task.status==="Completed"&&role==="admin"&&<button type="button" disabled={pending} onClick={event=>void handleSubmit(values=>save(values,"In Progress"))(event)}>Reopen task</button>}
     </div>}
@@ -159,7 +139,7 @@ export function TaskDetail({task,onClose,direct}:{task:Task;onClose:()=>void;dir
    <section className="detail-section"><div className="row justify"><h3>Completion checklist</h3><span className="muted">{detail.items.filter(item=>item.done).length}/{detail.items.length}</span></div>
     <progress aria-label="Checklist progress" value={detail.items.filter(item=>item.done).length} max={Math.max(1,detail.items.length)}/>
     {detail.items.map((item,index)=><div className="checklist-row" key={item.id}>
-     <input type="checkbox" aria-label={item.label} checked={item.done} disabled={!writable||pending} onChange={event=>void run(db.from("task_checklist_items").update({done:event.target.checked}).eq("id",item.id).select("id").single(),"Checklist updated")}/>
+     <input type="checkbox" aria-label={item.label} checked={item.done} disabled={!canTrack||pending} onChange={event=>void run(db.from("task_checklist_items").update({done:event.target.checked}).eq("id",item.id).select("id").single(),"Checklist updated")}/>
      <input aria-label="Checklist item name" key={item.label} defaultValue={item.label} readOnly={!writable} onBlur={event=>{
       const label=event.target.value.trim();if(label&&label!==item.label)void run(db.from("task_checklist_items").update({label}).eq("id",item.id).select("id").single(),"Checklist updated");
       else event.target.value=item.label;
@@ -170,10 +150,9 @@ export function TaskDetail({task,onClose,direct}:{task:Task;onClose:()=>void;dir
     </div>)}
     {writable&&<form className="row" onSubmit={addItem}><input aria-label="New checklist item" placeholder="Add checklist item" value={newItem} onChange={event=>setNewItem(event.target.value)}/><button aria-label="Add checklist item" disabled={pending||!newItem.trim()}><Plus size={16}/></button></form>}
    </section>
-   <section className="detail-section"><div className="row justify"><h3>Task attachments</h3>{writable&&<button type="button" disabled={pending} onClick={()=>selectedFile.current?.click()}><Paperclip size={15}/> Upload file</button>}</div>
-    <input ref={selectedFile} type="file" hidden accept={Object.keys(mimeTypes).map(extension=>"."+extension).join(",")} onChange={event=>{const file=event.target.files?.[0];if(file)void upload(file);event.target.value="";}}/>
+   {detail.files.some(file=>!file.comment_id)&&<section className="detail-section"><h3>Existing attachments</h3>
     {detail.files.filter(file=>!file.comment_id).map(fileRow)}
-   </section>
+   </section>}
    {role==="admin"&&<button className="danger" disabled={pending} onClick={()=>{if(confirm("Permanently delete this task and its history?"))void run(db.from("tasks").delete().eq("id",task.id).select("id").single(),"Task deleted").then(ok=>{if(ok)onClose();});}}><Trash2 size={15}/> Delete task</button>}
   </>}
   {tab==="feedback"&&<>
@@ -191,10 +170,9 @@ export function TaskDetail({task,onClose,direct}:{task:Task;onClose:()=>void;dir
      const teammate=person(event.target.value);if(!teammate)return;
      setMentions(previous=>[...new Set([...previous,event.target.value])]);setComment(previous=>previous+" @"+teammate.display_name+" ");
     }}><option value="">Choose teammate</option>{members.filter(member=>member.active&&member.user_id!==profile.id).map(member=><option key={member.id} value={member.user_id}>{member.profiles?.display_name??"Team member"}</option>)}</select></label>
-    <label className="file-input"><Paperclip size={15}/> {commentFile?.name??"Attach file"}<input type="file" accept={Object.keys(mimeTypes).map(extension=>"."+extension).join(",")} onChange={event=>setCommentFile(event.target.files?.[0]??null)}/></label>
-    {commentFile&&<button onClick={()=>setCommentFile(null)}>Remove file</button>}</div>}
+    </div>}
     <div className="row"><button className="primary" disabled={!comment.trim()||pending} onClick={()=>void post()}>{revision?"Send revision request":editing?"Save comment":"Post comment"}</button>
-     {(revision||editing)&&<button disabled={pending} onClick={()=>{setRevision(false);setEditing(null);setComment("");setMentions([]);setCommentFile(null);}}>Cancel</button>}</div>
+     {(revision||editing)&&<button disabled={pending} onClick={()=>{setRevision(false);setEditing(null);setComment("");setMentions([]);}}>Cancel</button>}</div>
    </section>
   </>}
   {tab==="activity"&&<div className="activity">{detail.activity.map(item=><div key={item.id} className="row"><Avatar profile={person(item.actor_id)} size={24}/><div><strong>{item.action}</strong><small>{person(item.actor_id)?.display_name??"Workspace"} · {new Date(item.created_at).toLocaleString()}</small></div></div>)}</div>}

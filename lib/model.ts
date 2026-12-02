@@ -74,8 +74,10 @@ export function filterTasks(tasks:Task[],filters:Filters,clients:Lookup[],view:V
 export function canEdit(task:Task,user:string,role:Role) {
  return role==="admin" || task.assigned_to===user && task.status!=="Completed";
 }
+export const memberStatuses = ["To Do","In Progress","For Review"] as const;
 export function canMove(task:Task,target:Status,user:string,role:Role) {
  if (!canEdit(task,user,role) || target==="Needs Revision") return false;
+ if (role==="member") return memberStatuses.some(status=>status===target);
  if (target==="Completed" && task.approval_required) return role==="admin" && task.status==="For Review";
  return true;
 }

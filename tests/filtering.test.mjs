@@ -27,6 +27,6 @@ test("approval and revision actions have distinct role and workflow gates",()=>{
  assert.equal(canMove(review,"Completed","mara","admin"),true);
  assert.equal(canMove(make("draft"),"Completed","mara","admin"),false);
  assert.equal(canMove(review,"Needs Revision","mara","admin"),false);
- assert.equal(canMove(make("direct",{approval_required:false}),"Completed","jules","member"),true);
+ assert.equal(canMove(make("direct",{approval_required:false}),"Completed","jules","member"),false);
  assert.equal(canMove(make("someone else's"),"Blocked","mara","member"),false);
 });

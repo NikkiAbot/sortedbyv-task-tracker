@@ -29,6 +29,7 @@ test("migration enforces data isolation, workflow, and attachment access",async(
    await db.exec("reset role; set role authenticated");
    await db.query("select set_config('request.jwt.claim.sub',$1,false)",[user]);
   }
+  await db.exec(await readFile(new URL("../supabase/migrations/202612020002_link_only_task_permissions.sql",import.meta.url),"utf8"));
   await act(admin);
   const task=(await db.query("insert into tasks(workspace_id,name,assigned_to) values($1,'Research',$2) returning id",[workspace,member])).rows[0].id;
   const direct=(await db.query("insert into tasks(workspace_id,name,assigned_to,approval_required) values($1,'Direct',$2,false) returning id",[workspace,member])).rows[0].id;
@@ -39,14 +40,24 @@ test("migration enforces data isolation, workflow, and attachment access",async(
   assert.equal((await db.query("select count(*)::int n from notifications where task_id=$1",[task])).rows[0].n,1);
   await assert.rejects(db.query("update tasks set approval_required=false where id=$1",[task]),/admin/);
   await assert.rejects(db.query("insert into tasks(workspace_id,name,assigned_to) values($1,'Others',$2)",[workspace,admin]),/row-level/);
-  await assert.rejects(db.query("update tasks set status='Completed' where id=$1",[task]),/admin/);
-  await db.query("update tasks set status='Completed' where id=$1",[direct]);
-  assert.ok((await db.query("select completed_at from tasks where id=$1",[direct])).rows[0].completed_at);
+  await assert.rejects(db.query("update tasks set status='Completed' where id=$1",[task]),/Members can set/);
+  await assert.rejects(db.query("update tasks set status='Completed' where id=$1",[direct]),/Members can set/);
+  await assert.rejects(db.query("update tasks set instructions='changed' where id=$1",[task]),/Only an admin/);
+  await db.query("update tasks set output_link='https://example.com/finished',status='In Progress' where id=$1",[task]);
+  const item=(await db.query("select id from task_checklist_items where task_id=$1 limit 1",[task])).rows[0].id;
+  await db.query("update task_checklist_items set done=true where id=$1",[item]);
+  await assert.rejects(db.query("update task_checklist_items set label='changed' where id=$1",[item]),/Only an admin/);
+  await assert.rejects(db.query("insert into task_checklist_items(task_id,label) values($1,'Added')",[task]),/row-level/);
+  assert.equal((await db.query("delete from task_checklist_items where id=$1 returning id",[item])).rows.length,0);
   await db.query("update tasks set status='For Review' where id=$1",[task]);
   await assert.rejects(db.query("select request_revision($1,'Change this')",[task]),/access/);
   const file=task+"/"+member+"/attachment";
+  await assert.rejects(db.query("insert into storage.objects(bucket_id,name) values('task-files',$1)",[file]),/row-level/);
+  await assert.rejects(db.query("insert into task_attachments(task_id,path,name,mime,bytes) values($1,$2,'file.pdf','application/pdf',123)",[task,file]),/permission denied/);
+  await db.exec("reset role");
   await db.query("insert into storage.objects(bucket_id,name) values('task-files',$1)",[file]);
   await db.query("insert into task_attachments(task_id,path,name,mime,bytes) values($1,$2,'file.pdf','application/pdf',123)",[task,file]);
+  await act(member);
   await db.query("insert into task_comments(task_id,body,mentions) values($1,'@Admin Please check this',array[$2::uuid])",[task,admin]);
   await act(admin);
   assert.equal((await db.query("select count(*)::int n from notifications where task_id=$1",[task])).rows[0].n,2);

@@ -161,14 +161,14 @@ export function WorkspaceShell({initial,user,role,email,children}:{initial:Works
         {notices.length===0?<p className="empty-inline"><Inbox size={18}/> You’re all caught up.</p>:notices.map(item=><Link key={item.id} href={"/tasks/"+item.task_id} className={item.read?"notice":"notice unread"} onClick={()=>{setShowInbox(false);if(!item.read)void mutate(db.from("notifications").update({read:true}).eq("id",item.id));}}>{item.message}<small>{new Date(item.created_at).toLocaleString()}</small></Link>)}
        </section>}
       </div>
-      {path.startsWith("/tasks")&&<button className="primary" onClick={()=>setNewTask(true)}><Plus size={17}/> New Task</button>}
+      {state.role==="admin"&&path.startsWith("/tasks")&&<button className="primary" onClick={()=>setNewTask(true)}><Plus size={17}/> New Task</button>}
      </div>
     </header>
     {failure&&<div className="connection-error" role="alert">{failure}<button onClick={()=>void refresh()}>Retry</button></div>}
     <main className={profile.compact?"content compact":"content"}>{children}</main>
    </div>
   </div>
-  {newTask&&<CreateTask onClose={()=>setNewTask(false)}/>}
+  {state.role==="admin"&&newTask&&<CreateTask onClose={()=>setNewTask(false)}/>}
   {message&&<div role={message.error?"alert":"status"} className={message.error?"toast error-toast":"toast"}>{message.text}</div>}
  </Context.Provider>;
 }

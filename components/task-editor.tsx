@@ -26,14 +26,14 @@ export const formDefaults=(task?:Task,owner=""):DetailInput=>({
 export function toTaskPatch<T extends z.infer<typeof base>>(data:T) {
  return {...data,assigned_to:data.assigned_to||null,client_id:data.client_id||null,category_id:data.category_id||null,due_date:data.due_date||null};
 }
-export function TaskFieldsForm({register,nameError,task,readOnly=false}:{register:UseFormRegister<DetailInput>;nameError?:string;task?:Task;readOnly?:boolean}) {
+export function TaskFieldsForm({register,nameError,task,readOnly=false,hideStatus=false}:{register:UseFormRegister<DetailInput>;nameError?:string;task?:Task;readOnly?:boolean;hideStatus?:boolean}) {
  const {clients,categories,members,profile,role}=useWorkspace();
  const available=(status:Status)=>!task?!["Completed","Needs Revision"].includes(status):status===task.status||canMove(task,status,profile.id,role);
  return <fieldset disabled={readOnly} className="task-fields">
   <label className="full">Task name<input placeholder="e.g. Draft December LinkedIn carousel" {...register("name")} maxLength={200}/>{nameError&&<small className="error">{nameError}</small>}</label>
   <label>Client<select {...register("client_id")}><option value="">No client</option>{clients.filter(item=>!item.archived||task?.client_id===item.id).map(item=><option key={item.id} value={item.id}>{item.name}{item.archived?" (archived)":""}</option>)}</select></label>
   <label>Assigned to<select {...register("assigned_to")} disabled={role!=="admin"}><option value="">Unassigned</option>{members.filter(member=>member.active||member.user_id===task?.assigned_to).map(member=><option key={member.id} value={member.user_id}>{member.profiles?.display_name??"Team member"}</option>)}</select></label>
-  <label>Status<select {...register("status")}>{statuses.filter(available).map(value=><option key={value}>{value}</option>)}</select></label>
+  {!hideStatus&&<label>Status<select {...register("status")}>{statuses.filter(available).map(value=><option key={value}>{value}</option>)}</select></label>}
   <label>Priority<select {...register("priority")}>{priorities.map(value=><option key={value}>{value}</option>)}</select></label>
   <label>Due date<input type="date" {...register("due_date")}/></label>
   <label>Task category<select {...register("category_id")}><option value="">No category</option>{categories.filter(item=>!item.archived||task?.category_id===item.id).map(item=><option key={item.id} value={item.id}>{item.name}{item.archived?" (archived)":""}</option>)}</select></label>
