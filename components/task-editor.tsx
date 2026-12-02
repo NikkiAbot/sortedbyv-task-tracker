@@ -1,5 +1,5 @@
 "use client";
-import {useRef,useState} from "react";
+import {useEffect,useRef,useState} from "react";
 import {useForm,type UseFormRegister} from "react-hook-form";
 import {z} from "zod";
 import {zodResolver} from "@hookform/resolvers/zod";
@@ -40,26 +40,69 @@ export function TaskFieldsForm({register,nameError,task,readOnly=false,hideStatu
   <label className="check-label full"><input type="checkbox" {...register("approval_required")} disabled={role!=="admin"}/> Approval required</label>
  </fieldset>;
 }
-export function CreateTask({onClose}:{onClose:()=>void}) {
+type Template = {id:string;name:string;brief:Partial<Task>;checklist:string[]};
+
+export function CreateTask({onClose,source}:{onClose:()=>void;source?:Task}) {
  const router=useRouter();
- const {db,workspace,role,profile,refresh,toast}=useWorkspace();
+ const {db,workspace,role,clients,categories,refresh,toast}=useWorkspace();
  const pending=useRef(false);
  const [serverError,setServerError]=useState("");
- const {register,handleSubmit,formState:{errors,isDirty,isSubmitting}}=useForm({resolver:zodResolver(detailSchema),defaultValues:formDefaults(undefined,role==="member"?profile.id:"")});
+ const [templates,setTemplates]=useState<Template[]>([]);
+ const [templateId,setTemplateId]=useState("");
+ const [templatesUnavailable,setTemplatesUnavailable]=useState(false);
+ const defaults=(brief?:Partial<Task>,duplicate=false):DetailInput=>({
+  ...formDefaults(),name:brief?.name?(duplicate?brief.name.slice(0,193)+" (copy)":brief.name):"",
+  client_id:clients.find(item=>!item.archived&&item.id===brief?.client_id)?.id??"",
+  category_id:categories.find(item=>!item.archived&&item.id===brief?.category_id)?.id??"",
+  priority:brief?.priority??"Medium",approval_required:brief?.approval_required??true,
+ });
+ const {register,handleSubmit,reset,formState:{errors,isDirty,isSubmitting}}=useForm({resolver:zodResolver(detailSchema),defaultValues:defaults(source,!!source)});
+ useEffect(()=>{
+  if(source||role!=="admin")return;
+  let alive=true;
+  void db.from("task_templates").select("*").eq("workspace_id",workspace.id).order("name").then(({data,error})=>{
+   if(alive){setTemplates(data as Template[]??[]);setTemplatesUnavailable(!!error);}
+  });
+  return()=>{alive=false;};
+ },[db,role,source,workspace.id]);
  const close=()=>{if(!pending.current&&(!isDirty||window.confirm("Discard the new task?")))onClose();};
+ function chooseTemplate(id:string){
+  if(isDirty&&!window.confirm("Replace the current draft with this selection?"))return;
+  setTemplateId(id);
+  reset(defaults(templates.find(item=>item.id===id)?.brief));
+ }
  async function submit(values:DetailInput){
+  if(pending.current||role!=="admin")return;
   pending.current=true;
   setServerError("");
   try {
-   const result=await db.from("tasks").insert({...toTaskPatch({...values,assigned_to:role==="member"?profile.id:values.assigned_to,approval_required:role==="member"?true:values.approval_required}),output_link:null,workspace_id:workspace.id}).select("id").single();
-   if(result.error){setServerError(result.error.message);return;}
-   toast("Task created");
-   await refresh();onClose();router.push("/tasks/"+result.data.id);
+   const patch=toTaskPatch(values);
+   const copySource=source?.id||templateId;
+   let id:string;
+   if(copySource){
+    const result=await db.rpc("copy_task",{w:workspace.id,source_id:copySource,from_template:!source,
+     task_name:patch.name,assignee:patch.assigned_to,deadline:patch.due_date,client:patch.client_id,category:patch.category_id,
+     task_priority:patch.priority,task_status:patch.status,requires_approval:patch.approval_required});
+    if(result.error){setServerError(result.error.message);return;}
+    id=result.data;
+   }else{
+    const result=await db.from("tasks").insert({...patch,output_link:null,workspace_id:workspace.id}).select("id").single();
+    if(result.error){setServerError(result.error.message);return;}
+    id=result.data.id;
+   }
+   toast(source?"Task duplicated":"Task created");
+   await refresh();onClose();router.push("/tasks/"+id);
   }catch{setServerError("Unable to create task. Check your connection and try again.");}
   finally{pending.current=false;}
  }
- return <Sheet title="New task" description="Set up the assignment. Add instructions and files after creating it." modal onClose={close}>
+ const template=templates.find(item=>item.id===templateId);
+ return <Sheet title={source?"Duplicate task":"New task"} description={source?"Copy the saved brief and checklist. Choose an assignee and deadline for the copy.":"Choose a template or start with a blank task."} modal onClose={close}>
   <form onSubmit={event=>void handleSubmit(submit)(event)} className="sheet-body stack">
+   {!source&&<label>Task template<select value={templateId} disabled={isSubmitting||templatesUnavailable} onChange={event=>chooseTemplate(event.target.value)}>
+    <option value="">Blank task</option>{templates.map(item=><option key={item.id} value={item.id}>{item.name}</option>)}
+   </select></label>}
+   {templatesUnavailable&&<p className="muted">Templates are currently unavailable. You can still create a blank task.</p>}
+   {template&&<p className="muted">Uses the saved brief and {template.checklist.length} checklist items.</p>}
    <TaskFieldsForm register={register} nameError={errors.name?.message}/>
    {serverError&&<p className="error" role="alert">{serverError}</p>}
    <div className="row end"><button type="button" onClick={close}>Cancel</button><button className="primary" disabled={isSubmitting}>{isSubmitting?"Creating…":"Create task"}</button></div>

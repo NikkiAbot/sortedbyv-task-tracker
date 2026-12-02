@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import {canMove,dateKey,emptyFilters,filterTasks,matchesView,overdue,weekRange} from "../lib/model.ts";
+import {attentionReason,weeklyRecap,canMove,dateKey,emptyFilters,filterTasks,matchesView,overdue,weekRange} from "../lib/model.ts";
 const make=(name,patch={})=>({id:name,name,priority:"Medium",due_date:null,status:"To Do",created_at:"2026-12-02",assigned_to:"jules",approval_required:true,...patch});
 test("workspace date uses timezone, and the week runs Monday to Sunday",()=>{
  assert.equal(dateKey(new Date("2026-12-01T20:00:00Z"),"Asia/Manila"),"2026-12-02");
@@ -29,4 +29,20 @@ test("approval and revision actions have distinct role and workflow gates",()=>{
  assert.equal(canMove(review,"Needs Revision","mara","admin"),false);
  assert.equal(canMove(make("direct",{approval_required:false}),"Completed","jules","member"),false);
  assert.equal(canMove(make("someone else's"),"Blocked","mara","member"),false);
+});
+
+test("weekly recap uses workspace dates and shows attention reasons",()=>{
+ const today="2026-12-02";
+ const tasks=[
+  make("shipped",{status:"Completed",completed_at:"2026-11-29T17:00:00Z"}),
+  make("late",{status:"Blocked",due_date:"2026-12-01"}),
+  make("waiting",{status:"For Review",submitted_at:"2026-12-02T01:00:00Z"}),
+  make("older",{status:"For Review",submitted_at:"2026-12-01T01:00:00Z"}),
+  make("next Monday",{due_date:"2026-12-07"}),
+ ];
+ const recap=weeklyRecap(tasks,today,"Asia/Manila");
+ assert.deepEqual(recap.shipped.map(task=>task.name),["shipped"]);
+ assert.deepEqual(recap.waiting.map(task=>task.name),["older","waiting"]);
+ assert.deepEqual(recap.upcoming.map(task=>task.name),["next Monday"]);
+ assert.equal(attentionReason(tasks[1],today),"Both");
 });

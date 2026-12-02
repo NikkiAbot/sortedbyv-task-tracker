@@ -6,7 +6,7 @@ import Markdown from "react-markdown";
 import {ArrowDown,ArrowLeft,ArrowUp,Check,ExternalLink,File,Maximize2,Minimize2,Plus,Trash2} from "lucide-react";
 import {canEdit,canMove,memberStatuses,type Activity,type Attachment,type Checklist,type Comment,type Status,type Task} from "@/lib/model";
 import {Avatar,errorText,safeUrl,useWorkspace} from "./workspace";
-import {detailSchema,formDefaults,TaskFieldsForm,toTaskPatch,type DetailInput} from "./task-editor";
+import {CreateTask,detailSchema,formDefaults,TaskFieldsForm,toTaskPatch,type DetailInput} from "./task-editor";
 import {Sheet} from "./ui/sheet";
 const fields=[
  ["objective","Task objective","What is this assignment intended to achieve?"],
@@ -50,6 +50,9 @@ function useTaskDetails(id:string){
 export function TaskDetail({task,onClose,direct}:{task:Task;onClose:()=>void;direct:boolean}){
  const {db,profile,role,members,refresh,toast}=useWorkspace();
  const detail=useTaskDetails(task.id);
+ const [duplicate,setDuplicate]=useState(false);
+ const [templateName,setTemplateName]=useState<string|null>(null);
+ const [blockerReason,setBlockerReason]=useState<string|null>(null);
  const [wide,setWide]=useState(direct),[tab,setTab]=useState<"details"|"feedback"|"activity">("details");
  const [busy,setBusy]=useState(false),[newItem,setNewItem]=useState(""),[comment,setComment]=useState(""),[revision,setRevision]=useState(false);
  const [editing,setEditing]=useState<string|null>(null),[mentions,setMentions]=useState<string[]>([]);
@@ -61,7 +64,7 @@ export function TaskDetail({task,onClose,direct}:{task:Task;onClose:()=>void;dir
  const pending=busy||isSubmitting;
  const person=(id:string|null)=>members.find(member=>member.user_id===id)?.profiles;
  useEffect(()=>{if(!isDirty){version.current=task.updated_at;reset(formDefaults(task));}},[task,isDirty,reset]);
- const dirty=isDirty||!!comment.trim()||!!newItem.trim();
+ const dirty=isDirty||!!comment.trim()||!!newItem.trim()||!!blockerReason?.trim();
  useEffect(()=>{
   const warn=(event:BeforeUnloadEvent)=>{if(dirty)event.preventDefault();};
   window.addEventListener("beforeunload",warn);return()=>window.removeEventListener("beforeunload",warn);
@@ -117,7 +120,31 @@ export function TaskDetail({task,onClose,direct}:{task:Task;onClose:()=>void;dir
   if(!newItem.trim())return;
   if(await run(db.from("task_checklist_items").insert({task_id:task.id,label:newItem.trim(),position:(detail.items.at(-1)?.position??0)+1}),"Checklist item added"))setNewItem("");
  }
+ const projectUrl=safeUrl(task.output_link);
+ const headerActions=<div className="task-header-actions stack">
+  {projectUrl&&<a className="text-link row" href={projectUrl} target="_blank" rel="noreferrer">Open finished project <ExternalLink size={15}/></a>}
+  {writable&&<div className="row wrap">
+   <button disabled={pending||isDirty} onClick={()=>setDuplicate(true)}>Duplicate task</button>
+   <button disabled={pending||isDirty} onClick={()=>setTemplateName(task.name)}>Save as template</button>
+  </div>}
+  {!writable&&canTrack&&blockerReason===null&&<div><button disabled={pending} onClick={()=>setBlockerReason("")}>Report blocker</button></div>}
+  {templateName!==null&&writable&&<form className="stack" onSubmit={async event=>{
+   event.preventDefault();
+   if(await run(db.rpc("save_task_template",{source_id:task.id,template_name:templateName.trim()}),"Template saved"))setTemplateName(null);
+  }}><label>Template name<input value={templateName} maxLength={200} required onChange={event=>setTemplateName(event.target.value)}/></label>
+   <div className="row"><button className="primary" disabled={pending||!templateName.trim()}>Save template</button><button type="button" disabled={pending} onClick={()=>setTemplateName(null)}>Cancel</button></div>
+  </form>}
+  {blockerReason!==null&&canTrack&&!writable&&<form className="stack" onSubmit={async event=>{
+   event.preventDefault();
+   if(await run(db.rpc("report_task_blocker",{t:task.id,reason:blockerReason.trim()}),"Blocker reported to the Team Lead")){
+    setBlockerReason(null);setTab("feedback");
+   }
+  }}><label>What’s blocking the task?<textarea value={blockerReason} rows={3} maxLength={4000} required onChange={event=>setBlockerReason(event.target.value)}/></label>
+   <div className="row"><button className="primary" disabled={pending||!blockerReason.trim()}>Notify Team Lead</button><button type="button" disabled={pending} onClick={()=>setBlockerReason(null)}>Cancel</button></div>
+  </form>}
+ </div>;
  const body=<>
+  {(projectUrl||writable||canTrack)&&headerActions}
   <nav className="detail-tabs" aria-label="Task sections">{(["details","feedback","activity"] as const).map(value=><button className={tab===value?"selected-tab":""} key={value} onClick={()=>setTab(value)}>{value==="feedback"?"Feedback and revisions":value==="details"?"Details":"Activity"}</button>)}</nav>
   <div className="sheet-body">
   {tab==="details"&&<>
@@ -128,7 +155,6 @@ export function TaskDetail({task,onClose,direct}:{task:Task;onClose:()=>void;dir
      {task[key]&&<details open={!writable}><summary>{writable?"Preview formatting":"View "+label.toLowerCase()}</summary><Content body={task[key]}/></details>}</section>)}
     {writable&&<p className="muted markdown-hint">Use Markdown for links, lists, and basic formatting.</p>}
     <label>Finished project link{canTrack?<input type="url" placeholder="https://example.com/finished-project" {...register("output_link")}/>:null}{errors.output_link&&<small className="error">{errors.output_link.message}</small>}</label>
-    {safeUrl(task.output_link)&&<a className="text-link row" href={safeUrl(task.output_link)!} target="_blank" rel="noreferrer">Open finished project <ExternalLink size={15}/></a>}
     {canTrack&&<div className="row wrap">
      <button className="primary" disabled={pending||!isDirty}>{pending?"Saving…":isDirty?"Save changes":"Saved"}</button>
      {task.status!=="For Review"&&task.status!=="Completed"&&<button type="button" disabled={pending} onClick={event=>void handleSubmit(values=>save(values,!writable||values.approval_required?"For Review":"Completed"))(event)}>{!writable||task.approval_required?"Submit for review":"Complete task"}</button>}
@@ -181,6 +207,7 @@ export function TaskDetail({task,onClose,direct}:{task:Task;onClose:()=>void;dir
  return <>
  {direct?<section className="task-page"><header className="row justify"><div><button onClick={close}><ArrowLeft size={16}/> All Tasks</button><h1>{task.name}</h1></div></header>{body}</section>:
  <Sheet title={task.name} description="Assignment, deliverables, and team feedback" wide={wide} onClose={close}><button className="expand-button" aria-label={wide?"Shrink details":"Expand details"} onClick={()=>setWide(!wide)}>{wide?<Minimize2 size={17}/>:<Maximize2 size={17}/>}</button>{body}</Sheet>}
+ {duplicate&&writable&&<CreateTask source={task} onClose={()=>setDuplicate(false)}/>}
  {preview&&<Sheet title="Attachment preview" description="Private workspace file" wide onClose={()=>setPreview(null)}><iframe className="file-preview" src={preview} title="Attachment preview" sandbox=""/></Sheet>}
  </>;
 }

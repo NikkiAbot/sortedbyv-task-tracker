@@ -2,7 +2,7 @@
 import {createContext,useCallback,useContext,useEffect,useMemo,useRef,useState} from "react";
 import Link from "next/link";
 import {usePathname} from "next/navigation";
-import {Bell,Calendar,CalendarDays,CheckCircle2,CircleAlert,ClipboardCheck,Columns3,LayoutList,BookOpen,LogOut,Menu,PanelLeftClose,Plus,Settings,UserRound,X,Inbox} from "lucide-react";
+import {Bell,Calendar,CalendarDays,CheckCircle2,CircleAlert,ClipboardCheck,Columns3,LayoutList,BookOpen,LogOut,Menu,PanelLeftClose,Plus,Settings,UserRound,X,Inbox,ClipboardList} from "lucide-react";
 import {browserClient} from "@/lib/supabase";
 import {dateKey,matchesView,views,type Workspace,type Profile,type Role,type Member,type Lookup,type Task,type Notice} from "@/lib/model";
 import {CreateTask} from "./task-editor";
@@ -121,7 +121,7 @@ export function WorkspaceShell({initial,user,role,email,children}:{initial:Works
  const unread=notices.filter(notice=>!notice.read).length;
  const logo=safeUrl(workspace.logo_url)??"/favicon.ico";
  const activeView=views.find(([key])=>taskPath(key)===path)?.[0];
- const screen=views.find(([key])=>key===activeView)?.[1]??(path.startsWith("/settings")?"Settings":path==="/guidelines"?"Working Guidelines":"Task details");
+ const screen=views.find(([key])=>key===activeView)?.[1]??(path.startsWith("/settings")?"Settings":path==="/guidelines"?"Working Guidelines":path==="/weekly-recap"?"Weekly Recap":"Task details");
  async function logout(){
   const {error}=await db.auth.signOut();
   if(error){toast(error.message,true);return;}
@@ -146,6 +146,7 @@ export function WorkspaceShell({initial,user,role,email,children}:{initial:Works
     </div>
     <div className="side-bottom">
      <nav aria-label="Workspace settings">
+      <Link href="/weekly-recap" title="Weekly Recap" onClick={()=>setDrawer(false)} aria-current={path==="/weekly-recap"?"page":undefined}><ClipboardList size={17}/><span className="sidebar-label">Weekly Recap</span></Link>
       <Link href="/guidelines" title="Working Guidelines" onClick={()=>setDrawer(false)} aria-current={path==="/guidelines"?"page":undefined}><BookOpen size={17}/><span className="sidebar-label">Working Guidelines</span></Link>
       <Link href="/settings" title="Settings" onClick={()=>setDrawer(false)} aria-current={path.startsWith("/settings")&&!path.endsWith("/profile")?"page":undefined}><Settings size={17}/><span className="sidebar-label">Settings</span></Link>
       <button onClick={logout} title="Log Out"><LogOut size={17}/><span className="sidebar-label">Log Out</span></button>

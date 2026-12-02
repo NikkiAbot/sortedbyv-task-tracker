@@ -6,7 +6,7 @@ import {DndContext,KeyboardSensor,PointerSensor,TouchSensor,useDraggable,useDrop
 import {ArrowUpRight,BookOpen,Calendar,GripVertical,Inbox,Search,SlidersHorizontal,X} from "lucide-react";
 import {Avatar,safeUrl,useWorkspace} from "./workspace";
 import {TaskDetail} from "./task-detail";
-import {canEdit,canMove,dateKey,dueLabel,emptyFilters,filterTasks,matchesView,overdue,priorities,statuses,views,type Filters,type Status,type Task,type View} from "@/lib/model";
+import {attentionReason,canEdit,canMove,dateKey,dueLabel,emptyFilters,filterTasks,matchesView,oldestReviewFirst,overdue,reviewAge,priorities,statuses,views,type Filters,type Status,type Task,type View} from "@/lib/model";
 const descriptions:Record<View,string>={
  all:"Keep track of assignments across every client.", "my-tasks":"Your open assignments, ordered by priority and deadline.",
  today:"Open assignments due today.", "this-week":"Open assignments due Monday through Sunday.", board:"Track work as it moves from assignment to approval.",
@@ -17,21 +17,26 @@ export function Badge({value,kind}:{value:string;kind:"status"|"priority"}) {
 }
 function TaskTable({tasks,view,open,move}:{tasks:Task[];view:View;open:(id:string)=>void;move:(task:Task,status:Status)=>void}) {
  const {clients,categories,members,profile,role,today,workspace,db,mutate}=useWorkspace();
- return <div className="table-wrap"><table><thead><tr><th>Task name</th><th>Client</th><th>Assigned to</th><th>Status</th><th>Priority</th><th>{view==="completed"?"Completed":"Due date"}</th><th>Category</th><th>Output</th>{view==="for-review"&&<th>Review</th>}</tr></thead>
+ return <div className="table-wrap"><table><thead><tr><th>Task name</th><th>Client</th><th>Assigned to</th><th>Status</th><th>Priority</th><th>{view==="completed"?"Completed":"Due date"}</th><th>Category</th><th>{view==="for-review"?"Finished project":"Output"}</th>{view==="for-review"&&<><th>Submitted</th><th>Review</th></>}</tr></thead>
  <tbody>{tasks.map(task=>{
   const client=clients.find(item=>item.id===task.client_id);
   const member=members.find(item=>item.user_id===task.assigned_to)?.profiles;
   const url=safeUrl(task.output_link),edit=canEdit(task,profile.id,role);
+  const reason=view==="needs-attention"?attentionReason(task,today):null;
+  const submitted=task.submitted_at;
   return <tr key={task.id}>
-   <td data-col="Task"><button className="task-name" onClick={()=>open(task.id)}>{task.name}</button>{task.status==="Blocked"&&view==="needs-attention"&&<small className="blocked-note">Blocked</small>}</td>
+   <td data-col="Task"><button className="task-name" onClick={()=>open(task.id)}>{task.name}</button>{reason&&<div><Badge value={reason} kind="status"/></div>}</td>
    <td data-col="Client">{client?<span className="client-chip" style={{color:client.color}}>{client.name}</span>:<span className="muted">—</span>}</td>
    <td data-col="Assignee"><span className="row assignee"><Avatar profile={member} size={23}/><span>{member?.display_name??"Unassigned"}</span></span></td>
    <td data-col="Status">{edit?<div className="inline-select"><Badge value={task.status} kind="status"/><select aria-label={"Status for "+task.name} value={task.status} onChange={event=>move(task,event.target.value as Status)}>{statuses.filter(value=>value===task.status||canMove(task,value,profile.id,role)).map(value=><option key={value}>{value}</option>)}</select></div>:<Badge value={task.status} kind="status"/>}</td>
    <td data-col="Priority">{role==="admin"?<div className="inline-select"><Badge value={task.priority} kind="priority"/><select aria-label={"Priority for "+task.name} value={task.priority} onChange={event=>void mutate(db.from("tasks").update({priority:event.target.value}).eq("id",task.id).eq("updated_at",task.updated_at).select("id").single(),"Priority updated")}>{priorities.map(value=><option key={value}>{value}</option>)}</select></div>:<Badge value={task.priority} kind="priority"/>}</td>
    <td data-col="Due date" className={overdue(task,today)?"overdue":"muted"}>{view==="completed"&&task.completed_at?dueLabel(dateKey(new Date(task.completed_at),workspace.timezone)):dueLabel(task.due_date)}{overdue(task,today)&&<small>Overdue</small>}</td>
    <td data-col="Category">{categories.find(item=>item.id===task.category_id)?.name??"—"}</td>
-   <td data-col="Output">{url?<a className="output-link" href={url} target="_blank" rel="noreferrer" aria-label={"Open deliverable for "+task.name}><ArrowUpRight size={16}/></a>:"—"}</td>
-   {view==="for-review"&&<td data-col="Review"><button onClick={()=>open(task.id)}>Review</button></td>}
+   <td data-col="Output">{url?<a className="output-link" href={url} target="_blank" rel="noreferrer" aria-label={"Open deliverable for "+task.name}>{view==="for-review"&&"Open project"}<ArrowUpRight size={16}/></a>:"—"}</td>
+   {view==="for-review"&&<>
+    <td data-col="Submitted">{submitted?<><time dateTime={submitted}>{dueLabel(dateKey(new Date(submitted),workspace.timezone))}</time><small className="review-age">{reviewAge(submitted,today,workspace.timezone)}</small></>:<span className="muted">Date unavailable</span>}</td>
+    <td data-col="Review"><button onClick={()=>open(task.id)}>Review</button></td>
+   </>}
   </tr>;
  })}</tbody></table></div>;
 }
@@ -69,6 +74,7 @@ export function TaskView({view,directId}:{view:View;directId?:string}) {
  const {tasks,clients,categories,members,profile,role,today,loading,db,toast,refresh,setTasks}=useWorkspace();
  const router=useRouter();
  const [filters,setFilters]=useState<Filters>(emptyFilters);
+ const [oldestFirst,setOldestFirst]=useState(false);
  const [filterOpen,setFilterOpen]=useState(false);
  const [searchScope,setSearchScope]=useState<"workspace"|"view">("workspace");
  const [selected,setSelected]=useState<string|null>(null);
@@ -80,6 +86,7 @@ export function TaskView({view,directId}:{view:View;directId?:string}) {
  const globalSearch=!!filters.search.trim()&&searchScope==="workspace"&&view!=="all";
  const resultView=globalSearch?"all":view;
  const shown=filterTasks(tasks,filters,clients,resultView,profile.id,today);
+ if(resultView==="for-review"&&oldestFirst)shown.sort(oldestReviewFirst);
  const selectedId=directId??selected;
  const current=tasks.find(task=>task.id===selectedId);
  const filterCount=Object.entries(filters).filter(([key,value])=>key!=="search"&&value).length;
@@ -105,6 +112,7 @@ export function TaskView({view,directId}:{view:View;directId?:string}) {
   <section className="page-intro"><div className="row"><h1>{title}</h1>{!loading&&<span className="task-count">{total}</span>}</div><p>{descriptions[view]}</p></section>
   <div className="toolbar"><label className="search-box"><Search size={17}/><input aria-label="Search tasks" placeholder="Search tasks…" value={filters.search} onChange={event=>change("search",event.target.value)}/>{filters.search&&<button className="icon-button" aria-label="Clear search" onClick={()=>change("search","")}><X size={14}/></button>}</label>
    <button className={filterOpen?"active-button":""} aria-expanded={filterOpen} onClick={()=>setFilterOpen(!filterOpen)}><SlidersHorizontal size={16}/> Filters{filterCount>0&&<span className="filter-count">{filterCount}</span>}</button>
+   {resultView==="for-review"&&<label className="review-sort">Sort review queue<select value={oldestFirst?"oldest":"priority"} onChange={event=>setOldestFirst(event.target.value==="oldest")}><option value="priority">Priority</option><option value="oldest">Oldest first</option></select></label>}
    {(filterCount>0||filters.search)&&<button className="text-button" onClick={()=>setFilters(emptyFilters)}>Clear all</button>}
   </div>
   {!!filters.search.trim()&&view!=="all"&&<label className="search-scope">Search in <select value={searchScope} onChange={event=>setSearchScope(event.target.value as "workspace"|"view")}><option value="workspace">All tasks</option><option value="view">{title}</option></select></label>}

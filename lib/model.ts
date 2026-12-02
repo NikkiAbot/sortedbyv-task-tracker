@@ -18,7 +18,7 @@ export type TaskFields = {
 };
 export type Task = TaskFields & {
  id:string; workspace_id:string; created_by:string; created_at:string; updated_at:string;
- completed_at:string|null; reviewed_at:string|null; reviewed_by:string|null;
+ submitted_at?:string|null; completed_at:string|null; reviewed_at:string|null; reviewed_by:string|null;
  objective:string; instructions:string; expected_deliverable:string; resources:string; blockers:string; final_deliverable:string; output_link:string|null;
 };
 export type Checklist = {id:string; label:string; done:boolean; position:number};
@@ -44,6 +44,38 @@ export function weekRange(today:string) {
 export function overdue(task:TaskFields,today:string) {
  return task.status!=="Completed" && !!task.due_date && task.due_date<today;
 }
+export function attentionReason(task:TaskFields,today:string) {
+ const late=overdue(task,today);
+ return task.status==="Blocked"?(late?"Both":"Blocked"):late?"Overdue":null;
+}
+export function reviewAge(submitted:string,today:string,timezone:string) {
+ const date=dateKey(new Date(submitted),timezone);
+ const days=Math.max(0,(Date.parse(today)-Date.parse(date))/86400000);
+ return days===0?"Today":days===1?"1 day waiting":days+" days waiting";
+}
+export function weeklyRecap(tasks:Task[],today:string,timezone:string) {
+ const [start,end]=weekRange(today);
+ const nextMonday=new Date(end+"T00:00:00Z");
+ nextMonday.setUTCDate(nextMonday.getUTCDate()+1);
+ const [nextStart,nextEnd]=weekRange(nextMonday.toISOString().slice(0,10));
+ return {
+  start,end,nextStart,nextEnd,
+  shipped:tasks.filter(task=>{
+   if(task.status!=="Completed"||!task.completed_at)return false;
+   const date=dateKey(new Date(task.completed_at),timezone);
+   return date>=start&&date<=today;
+  }).sort((a,b)=>(b.completed_at??"").localeCompare(a.completed_at??"")),
+  overdue:tasks.filter(task=>overdue(task,today)).sort((a,b)=>a.due_date!.localeCompare(b.due_date!)),
+  waiting:tasks.filter(task=>task.status==="For Review").sort(oldestReviewFirst),
+  upcoming:tasks.filter(task=>task.status!=="Completed"&&task.due_date&&task.due_date>=nextStart&&task.due_date<=nextEnd)
+   .sort((a,b)=>a.due_date!.localeCompare(b.due_date!))
+ };
+}
+export function oldestReviewFirst(a:Task,b:Task) {
+ if(!a.submitted_at)return b.submitted_at?1:0;
+ if(!b.submitted_at)return -1;
+ return Date.parse(a.submitted_at)-Date.parse(b.submitted_at);
+}
 export function matchesView(task:Task,view:View,user:string,today:string) {
  const active = task.status!=="Completed";
  switch(view) {
@@ -54,7 +86,7 @@ export function matchesView(task:Task,view:View,user:string,today:string) {
    return active && !!task.due_date && task.due_date>=first && task.due_date<=last;
   }
   case "for-review": return task.status==="For Review";
-  case "needs-attention": return task.status==="Blocked" || overdue(task,today);
+  case "needs-attention": return attentionReason(task,today)!==null;
   case "completed": return !active;
   default: return true;
  }

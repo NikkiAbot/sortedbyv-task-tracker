@@ -30,6 +30,7 @@ test("migration enforces data isolation, workflow, and attachment access",async(
    await db.query("select set_config('request.jwt.claim.sub',$1,false)",[user]);
   }
   await db.exec(await readFile(new URL("../supabase/migrations/202612020002_link_only_task_permissions.sql",import.meta.url),"utf8"));
+  await db.exec(await readFile(new URL("../supabase/migrations/202612020003_task_workflow_tools.sql",import.meta.url),"utf8"));
   await act(admin);
   const task=(await db.query("insert into tasks(workspace_id,name,assigned_to) values($1,'Research',$2) returning id",[workspace,member])).rows[0].id;
   const direct=(await db.query("insert into tasks(workspace_id,name,assigned_to,approval_required) values($1,'Direct',$2,false) returning id",[workspace,member])).rows[0].id;
@@ -50,6 +51,11 @@ test("migration enforces data isolation, workflow, and attachment access",async(
   await assert.rejects(db.query("insert into task_checklist_items(task_id,label) values($1,'Added')",[task]),/row-level/);
   assert.equal((await db.query("delete from task_checklist_items where id=$1 returning id",[item])).rows.length,0);
   await db.query("update tasks set status='For Review' where id=$1",[task]);
+  const submitted=(await db.query("select submitted_at from tasks where id=$1",[task])).rows[0].submitted_at;
+  assert.ok(submitted);
+  await db.query("select report_task_blocker($1,'Waiting for the brief')",[task]);
+  assert.equal((await db.query("select status from tasks where id=$1",[task])).rows[0].status,"For Review");
+  await assert.rejects(db.query("select save_task_template($1,'Member template')",[task]),/Admin access/);
   await assert.rejects(db.query("select request_revision($1,'Change this')",[task]),/access/);
   const file=task+"/"+member+"/attachment";
   await assert.rejects(db.query("insert into storage.objects(bucket_id,name) values('task-files',$1)",[file]),/row-level/);
@@ -60,10 +66,20 @@ test("migration enforces data isolation, workflow, and attachment access",async(
   await act(member);
   await db.query("insert into task_comments(task_id,body,mentions) values($1,'@Admin Please check this',array[$2::uuid])",[task,admin]);
   await act(admin);
-  assert.equal((await db.query("select count(*)::int n from notifications where task_id=$1",[task])).rows[0].n,2);
+  assert.equal((await db.query("select count(*)::int n from notifications where task_id=$1",[task])).rows[0].n,3);
+  const template=(await db.query("select save_task_template($1,'Reusable brief') as id",[task])).rows[0].id;
+  const copy=(await db.query("select copy_task($1,$2,true,'Copied brief',null,null,null,null,'High','To Do',true) as id",[workspace,template])).rows[0].id;
+  const duplicate=(await db.query("select copy_task($1,$2,false,'Duplicate brief',null,null,null,null,'Medium','To Do',true) as id",[workspace,task])).rows[0].id;
+  const copied=(await db.query("select output_link,assigned_to,due_date from tasks where id=$1",[copy])).rows[0];
+  assert.deepEqual(copied,{output_link:null,assigned_to:null,due_date:null});
+  assert.equal((await db.query("select count(*)::int n from task_checklist_items where task_id=$1 and not done",[copy])).rows[0].n,4);
+  assert.equal((await db.query("select count(*)::int n from task_checklist_items where task_id=$1 and not done",[duplicate])).rows[0].n,4);
+  assert.equal((await db.query("select count(*)::int n from task_comments where task_id=$1",[copy])).rows[0].n,0);
+  await db.query("delete from tasks where id in ($1,$2)",[copy,duplicate]);
   await assert.rejects(db.query("update tasks set status='Needs Revision' where id=$1",[task]),/feedback/);
   await assert.rejects(db.query("select request_revision($1,'   ')",[task]),/feedback/);
   await db.query("select request_revision($1,'Use the updated brief.')",[task]);
+  assert.equal((await db.query("select submitted_at from tasks where id=$1",[task])).rows[0].submitted_at,null);
   assert.equal((await db.query("select count(*)::int n from task_comments where task_id=$1 and kind='revision'",[task])).rows[0].n,1);
   await db.query("update tasks set status='For Review' where id=$1",[task]);
   await db.query("update tasks set status='Completed' where id=$1",[task]);
