@@ -192,3 +192,70 @@ progress { width:100%; height:7px; accent-color:#50618d; margin:8px 0; }
  button { min-height:38px; }.file-row small { overflow-wrap:anywhere; }
 }
 .search-scope { display:flex; align-items:center; width:max-content; margin:0 0 10px; color:var(--muted); }.search-scope select { width:auto; min-height:30px; padding:3px 7px; }
+/* Sign-in artwork and interface motion */
+.auth-shell {
+  position: relative;
+  isolation: isolate;
+  overflow: hidden;
+  background: radial-gradient(ellipse at 10% 12%, #343858 0%, transparent 47%),
+              radial-gradient(ellipse at 92% 96%, #462c47 0%, transparent 48%), #151c32;
+}
+.auth-shell::before, .auth-shell::after {
+  content: "";
+  position: absolute;
+  z-index: -1;
+  pointer-events: none;
+  width: clamp(230px, 43vw, 630px);
+  aspect-ratio: 1;
+  border: 1px solid #ffffff26;
+  box-shadow: 0 24px 80px #10152755, inset 0 1px 0 #ffffff29;
+}
+.auth-shell::before {
+  top: -18%;
+  left: -8%;
+  transform: rotate(33deg);
+  border-radius: 20% 62% 27% 56%;
+  background: linear-gradient(155deg, #878ce5b3, #a3699869 52%, #27345622);
+}
+.auth-shell::after {
+  right: -10%;
+  bottom: -25%;
+  transform: rotate(-29deg);
+  border-radius: 62% 20% 56% 27%;
+  background: linear-gradient(155deg, #2b325822, #d97a8774 55%, #ffc1a9ca);
+}
+.auth-card {
+  background: #fffcfa;
+  border-color: #f3e5ed;
+  padding: clamp(22px, 5vw, 36px);
+  box-shadow: 0 24px 75px #0b102a60;
+}
+.auth-card .brand-icon {
+  background: #151c32 url('/favicon.ico') center / cover no-repeat;
+}
+.auth-card .brand-icon svg { visibility: hidden; }
+
+@media (prefers-reduced-motion: no-preference) {
+  button, .sidebar nav a, .profile-link, .settings-tabs a, .board-column, .board-card, tbody tr {
+    transition: background-color 150ms ease, color 150ms ease, border-color 150ms ease, box-shadow 150ms ease;
+  }
+  .workspace { transition: grid-template-columns 210ms ease; }
+  .sidebar { overflow-x: hidden; }
+  .auth-card, .page-intro, .filter-grid, .notification-menu, .task-page {
+    animation: appear-up 190ms ease-out both;
+  }
+  .overlay[data-state="open"], .sidebar-scrim { animation: fade-in 170ms ease-out both; }
+  .overlay[data-state="closed"] { animation: fade-out 130ms ease-in both; }
+  .sheet[data-state="open"], .drawer-open { animation: slide-in 220ms cubic-bezier(.2,.75,.3,1) both; }
+  .sheet[data-state="closed"] { animation: slide-out 160ms ease-in both; }
+  .sheet { transition: width 200ms ease; }
+  .dialog[data-state="open"] { animation: dialog-in 190ms ease-out both; }
+  .dialog[data-state="closed"] { animation: fade-out 130ms ease-in both; }
+  @keyframes appear-up { from { opacity: 0; transform: translateY(6px); } }
+  @keyframes fade-in { from { opacity: 0; } }
+  @keyframes fade-out { to { opacity: 0; } }
+  @keyframes slide-in { from { opacity: .65; transform: translateX(var(--slide-offset, 26px)); } }
+  @keyframes slide-out { to { opacity: 0; transform: translateX(26px); } }
+  @keyframes dialog-in { from { opacity: 0; transform: translate(-50%, calc(-50% + 8px)) scale(.985); } }
+  .drawer-open { --slide-offset: -26px; }
+}
