@@ -1,0 +1,85 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import {readFile} from "node:fs/promises";
+import {PGlite} from "@electric-sql/pglite";
+
+test("migration enforces data isolation, workflow, and attachment access",async()=>{
+ const db=new PGlite();
+ try{
+  await db.exec(`
+   create role authenticated; create role anon; create role service_role bypassrls;
+   create schema auth; create schema storage;
+   create table auth.users(id uuid primary key,email text,email_confirmed_at timestamptz,raw_user_meta_data jsonb);
+   create function auth.uid() returns uuid language sql stable as $$ select nullif(current_setting('request.jwt.claim.sub',true),'')::uuid $$;
+   grant usage on schema auth,storage to authenticated;
+   grant execute on function auth.uid() to authenticated;
+   create table storage.buckets(id text,name text,public boolean,file_size_limit int,allowed_mime_types text[]);
+   create table storage.objects(id uuid default gen_random_uuid(),bucket_id text,name text);
+   alter table storage.objects enable row level security;
+   grant select,insert,delete on storage.objects to authenticated;
+   create publication supabase_realtime;
+  `);
+  await db.exec(await readFile(new URL("../supabase/migrations/202612020001_workspace.sql",import.meta.url),"utf8"));
+  const [admin,member,outsider,workspace,other]=[1,2,3,4,5].map(n=>"10000000-0000-4000-8000-"+String(n).padStart(12,"0"));
+  await db.query("insert into auth.users(id,email,email_confirmed_at) values($1,'admin@test.example',now()),($2,'member@test.example',now()),($3,'outsider@test.example',now())",[admin,member,outsider]);
+  await db.query("insert into workspaces(id) values($1),($2)",[workspace,other]);
+  await db.query("insert into workspace_members(workspace_id,user_id,role) values($1,$2,'admin'),($1,$3,'member'),($4,$5,'admin')",[workspace,admin,member,other,outsider]);
+  assert.equal((await db.query("select count(*)::int n from clients where workspace_id=$1",[workspace])).rows[0].n,6);
+  async function act(user){
+   await db.exec("reset role; set role authenticated");
+   await db.query("select set_config('request.jwt.claim.sub',$1,false)",[user]);
+  }
+  await act(admin);
+  const task=(await db.query("insert into tasks(workspace_id,name,assigned_to) values($1,'Research',$2) returning id",[workspace,member])).rows[0].id;
+  const direct=(await db.query("insert into tasks(workspace_id,name,assigned_to,approval_required) values($1,'Direct',$2,false) returning id",[workspace,member])).rows[0].id;
+  assert.equal((await db.query("select count(*)::int n from task_checklist_items where task_id=$1",[task])).rows[0].n,4);
+  assert.equal((await db.query("select count(*)::int n from workspaces where id=$1",[other])).rows[0].n,0);
+  await assert.rejects(db.query("update tasks set status='Completed' where id=$1",[task]),/approve/);
+  await act(member);
+  assert.equal((await db.query("select count(*)::int n from notifications where task_id=$1",[task])).rows[0].n,1);
+  await assert.rejects(db.query("update tasks set approval_required=false where id=$1",[task]),/admin/);
+  await assert.rejects(db.query("insert into tasks(workspace_id,name,assigned_to) values($1,'Others',$2)",[workspace,admin]),/row-level/);
+  await assert.rejects(db.query("update tasks set status='Completed' where id=$1",[task]),/admin/);
+  await db.query("update tasks set status='Completed' where id=$1",[direct]);
+  assert.ok((await db.query("select completed_at from tasks where id=$1",[direct])).rows[0].completed_at);
+  await db.query("update tasks set status='For Review' where id=$1",[task]);
+  await assert.rejects(db.query("select request_revision($1,'Change this')",[task]),/access/);
+  const file=task+"/"+member+"/attachment";
+  await db.query("insert into storage.objects(bucket_id,name) values('task-files',$1)",[file]);
+  await db.query("insert into task_attachments(task_id,path,name,mime,bytes) values($1,$2,'file.pdf','application/pdf',123)",[task,file]);
+  await db.query("insert into task_comments(task_id,body,mentions) values($1,'@Admin Please check this',array[$2::uuid])",[task,admin]);
+  await act(admin);
+  assert.equal((await db.query("select count(*)::int n from notifications where task_id=$1",[task])).rows[0].n,2);
+  await assert.rejects(db.query("update tasks set status='Needs Revision' where id=$1",[task]),/feedback/);
+  await assert.rejects(db.query("select request_revision($1,'   ')",[task]),/feedback/);
+  await db.query("select request_revision($1,'Use the updated brief.')",[task]);
+  assert.equal((await db.query("select count(*)::int n from task_comments where task_id=$1 and kind='revision'",[task])).rows[0].n,1);
+  await db.query("update tasks set status='For Review' where id=$1",[task]);
+  await db.query("update tasks set status='Completed' where id=$1",[task]);
+  assert.equal((await db.query("select reviewed_by from tasks where id=$1",[task])).rows[0].reviewed_by,admin);
+  assert.equal((await db.query("select count(*)::int n from storage.objects where name=$1",[file])).rows[0].n,1);
+  await db.query("update tasks set status='In Progress' where id=$1",[task]);
+  assert.equal((await db.query("select completed_at from tasks where id=$1",[task])).rows[0].completed_at,null);
+  await act(outsider);
+  assert.equal((await db.query("select count(*)::int n from tasks")).rows[0].n,0);
+  assert.equal((await db.query("select count(*)::int n from task_comments")).rows[0].n,0);
+  assert.equal((await db.query("select count(*)::int n from storage.objects")).rows[0].n,0);
+  await assert.rejects(db.query("insert into storage.objects(bucket_id,name) values('task-files',$1)",[task+"/"+outsider+"/invalid"]),/row-level/);
+  await db.exec("reset role; select set_config('request.jwt.claim.sub','',false)");
+  const [invitee,demoLead,demoMember,bootstrapAdmin]=[6,7,8,9].map(n=>"10000000-0000-4000-8000-"+String(n).padStart(12,"0"));
+  await db.query("insert into auth.users(id,email,email_confirmed_at) values($1,'invited@test.example',now()),($2,'mara.demo@example.com',now()),($3,'jules.demo@example.com',now()),($4,'test-admin@example.com',now())",[invitee,demoLead,demoMember,bootstrapAdmin]);
+  await db.query("insert into workspace_invitations(workspace_id,email) values($1,'invited@test.example')",[workspace]);
+  await act(invitee);
+  assert.equal((await db.query("select count(*)::int n from tasks")).rows[0].n,0);
+  await db.exec("select accept_workspace_invites()");
+  assert.equal((await db.query("select count(*)::int n from tasks")).rows[0].n,2);
+  await db.exec("reset role; select set_config('request.jwt.claim.sub','',false)");
+  const bootstrap=await readFile(new URL("../supabase/bootstrap.sql",import.meta.url),"utf8");
+  await db.exec(bootstrap.replace("replace-with-admin-email@example.com","test-admin@example.com"));
+  assert.equal((await db.query("select role from workspace_members where user_id=$1",[bootstrapAdmin])).rows[0].role,"admin");
+  await db.exec(await readFile(new URL("../supabase/demo.sql",import.meta.url),"utf8"));
+  await act(demoMember);
+  assert.equal((await db.query("select count(*)::int n from tasks")).rows[0].n,12);
+  assert.equal((await db.query("select count(*)::int n from task_comments where kind='revision'")).rows[0].n,1);
+ }finally{await db.close();}
+});
